@@ -1,0 +1,124 @@
+# Testing
+
+## Status
+
+- Current automated suite: **55 assertions passed, 0 failed** under Lua 5.4.6.
+- The suite covers auto-expand, merge, one-to-one mapping, duration modes, minimum length, grid snapping, auto syllable estimation, parser rules, speaker filtering, markers, attributes, phonemes, timing, undo count, selection, cancellation and error paths.
+- In-host status: the script is confirmed to load and run in Synthesizer V Sharp 1.0.3 (a repack of Synthesizer V Studio 1.11.2). The host returns `showCustomDialog` status as boolean `true`, which the script handles. The new auto-expand apply path still needs a manual in-host run.
+
+The automated harness loads the real `Synthloid_AutoSyllableSplit.lua`, stubs the Synthesizer V Lua API and drives `main()` with queued dialog answers. The stub simulates the Studio 1 API surface and omits Studio 2-only methods such as `Note:getPitchAutoMode`, `Note:getMusicalType`, `Note:getLanguageOverride` and `Note:getDetune`. The harness is a temporary development artifact and is not shipped.
+
+## Automated test matrix
+
+| ID | Input | Selected source notes | Expected | Result |
+| --- | --- | --- | --- | --- |
+| T1 | `love sky I'm through` | 4 | 4 notes, one-to-one; apostrophe preserved | PASS |
+| T2 | `beautiful + +` | 1, 300 blicks | 3 notes, 100 blicks each | PASS |
+| T3 | `That payline + payline + let it roll` | 6 | 8 notes, exact lyric order | PASS |
+| T4 | `don't stop believing + +` | 3 | 5 notes | PASS |
+| T5 | `twenty-one` | 2 | 2 notes: `twenty`, `one` | PASS |
+| T5b | `twenty-one` | 1 | Auto-expand to 2 notes | PASS |
+| T6 | GUMI/Teto lines | 4, filter GUMI + Both | 6 notes; Teto excluded | PASS |
+| T6b | Both + untagged + Teto | 3, filter GUMI + Both | `One`, `two`, `three`; Teto excluded | PASS |
+| T7 | `beautiful + +` | 2 | Auto-expand to 3 notes, allocated 2/1 | PASS |
+| T8 | `beautiful + +` | 1, 2 blicks | Too-short error; project unchanged | PASS |
+| T9 | `I'm feeling lucky` | 3 | `I'm` preserved | PASS |
+| T10 | `beautiful + +` | 1, pitch 72, attributes | Pitch and attributes preserved; `alt`/`dur` excluded from `+` notes | PASS |
+| T11 | Undo/redo after a split | 1 | Undo restores original; redo restores generated | PASS |
+| T12 | `[Chorus]` + CRLF + punctuation | 4 | `Hello`, `world`, `I'm`, `here` | PASS |
+| T13 | `beautiful -` | 1 | 2 notes: `beautiful`, `-` | PASS |
+| T14 | `+ beautiful` | 1 | Syntax error; project unchanged | PASS |
+| T15 | `- beautiful` | 1 | Syntax error; project unchanged | PASS |
+| T16 | Clipboard prefill | 1 | Lyrics field default equals clipboard | PASS |
+| T17 | Notes from two NoteGroups | 1 + 1 | Mixed-group error; project unchanged | PASS |
+| T18 | Empty selection | 0 | Clear error; project unchanged | PASS |
+| T18b | No active Piano Roll group | - | Clear error | PASS |
+| T19 | No open project | - | Clear error | PASS |
+| T20 | 10-blick note, 3 segments | 1 | Durations `3, 3, 4`; remainder on final segment | PASS |
+| T21 | `beautiful + +` | 1 | All 3 generated notes selected afterwards | PASS |
+| T22 | Cancel at preview | 1 | Project unchanged; no undo record created | PASS |
+| T23 | `That payline + payline + let it roll` | 1 | Auto-expand to 8 notes, same pitch, exact range | PASS |
+| T24 | `a b c d e` | 2 (100 and 300 blicks) | Counts 2/3, durations 50/50 and 100/100/100 | PASS |
+| T25 | `only` | 2, Refuse | Fewer-lyrics error; project unchanged | PASS |
+| T26 | `beautiful + +` | 2, word spans both | 3 notes; marker notes carry no stale phonemes | PASS |
+| T27 | `That now` | 1 with old lyric `la` and phonemes | 2 notes; stale phonemes cleared; sanitized attributes copied | PASS |
+| T28 | `a b c d` | 1 | One undo record; 4 generated notes selected | PASS |
+| T29 | `a b c` | 1, 400 blicks, First Longer | `200, 100, 100` | PASS |
+| T30 | `a b c` | 1, 400 blicks, Last Longer | `100, 100, 200` | PASS |
+| T31 | `a b c` | 1, 400 blicks, Stress 2-1 | `160, 80, 160` | PASS |
+| T32 | `a b c` | 1, 400 blicks, Custom `1, 2, 1` | `100, 200, 100` | PASS |
+| T33 | `a b c` | 1, Custom `0` | Invalid weights error; project unchanged | PASS |
+| T34 | `a b c` | 1, 1500 blicks, Last Longer, min 1/8 | `500, 500, 500` | PASS |
+| T35 | `a b c` | 1, 1200 blicks, grid 1/8 | `500, 500, 200` | PASS |
+| T36 | `a b c` | 1, 1000 blicks, grid 1/8 | Grid conflict error; project unchanged | PASS |
+| T37 | `beautiful payline love` | 1, auto syllables | 6 notes: `beautiful, +, +, payline, +, love` | PASS |
+| T38 | `beautiful + + love` | 1, auto syllables | 4 notes; explicit markers unchanged | PASS |
+| T39 | Flexible tags and comment line | 1, GUMI + Both | `One`, `two`, `four`; Teto and comment excluded | PASS |
+| T40 | `hello` | 2, Merge extra notes | 1 note spans 0..500, pitch of first source | PASS |
+| T41 | `a b c` | 1, 10 blicks | `3, 3, 4` | PASS |
+| T42 | `beautiful + +` | 5, Merge extra notes | 3 merged notes with group spans 200/200/100 | PASS |
+
+## Cases from the specification
+
+| Spec test | Coverage |
+| --- | --- |
+| Test 1: `love sky I'm through` | T1 |
+| Test 2: `beautiful + +` | T2 |
+| Test 3: `That payline + payline + let it roll` | T3, T23 |
+| Test 4: `don't stop believing + +` | T4 |
+| Test 5: `twenty-one` | T5, T5b |
+| Test 6: GUMI/Teto filter | T6, T6b, T39 |
+| Test 7: word/note count mismatch | Replaced by auto-expand and merge: T7, T23, T24, T25, T40 |
+| Test 8: insufficient source duration | T8 |
+| Test 9: apostrophe preservation | T1, T9 |
+| Test 10: pitch and attributes | T10, T27 |
+
+Additional automated coverage: exact time-range preservation, proportional allocation, duration modes, minimum-length redistribution, grid snapping, auto syllable estimation, marker crossing between source notes, stale-phoneme removal, merge grouping, one undo record per apply, mixed groups, empty selection, missing group, missing project, clipboard prefill, cancel safety and generated selection.
+
+## Manual runtime checklist
+
+Run these in the host after the automated suite.
+
+- [x] Script appears in **Scripts** after **Rescan**.
+- [x] Script reaches validation and reports selection problems instead of failing silently.
+- [ ] One selected note with `That payline + payline + let it roll` produces 8 notes.
+- [ ] Two selected notes with `a b c d e` produce 5 notes with counts 2/3.
+- [ ] Cancel at the settings dialog changes nothing.
+- [ ] Cancel at the preview changes nothing.
+- [ ] Equal Split produces the expected durations.
+- [ ] First Longer, Last Longer and Stress produce visibly different durations.
+- [ ] Custom Weights with `1, 2, 1` produces the expected pattern.
+- [ ] Invalid custom weights are rejected.
+- [ ] Minimum length redistributes shorter segments.
+- [ ] Grid snap moves interior boundaries to the chosen grid.
+- [ ] An impossible grid snap is rejected with a clear message.
+- [ ] Auto syllables adds `+` markers and lists the estimated words in the preview.
+- [ ] Explicit `+` markers are not modified by auto syllables.
+- [ ] Fewer lyrics with Refuse changes nothing.
+- [ ] Fewer lyrics with Merge produces merged notes.
+- [ ] Clipboard lyrics prefill the text area.
+- [ ] Manual lyrics work when the clipboard is empty.
+- [ ] `[GUMI]`, `[Teto]`, `[Both]`, `[GUMI & Teto]` and `[Chorus: GUMI]` filter correctly.
+- [ ] `# comment` lines are ignored.
+- [ ] `I'm` is preserved.
+- [ ] A note with a non-default pitch keeps its pitch and applicable attributes.
+- [ ] A source note too short for the requested split shows an error and changes nothing.
+- [ ] Generated notes are selected after the operation.
+- [ ] No gaps or overlaps appear at split boundaries.
+- [ ] Undo restores the exact original note structure.
+- [ ] Redo restores the generated structure.
+- [ ] Closing and reopening the project does not break the script.
+- [ ] A keyboard shortcut assigned in Settings runs the script.
+
+## Known limitations
+
+- At least one source note must be selected. The script does not invent a melody or a timeline position from an empty selection.
+- Merge mode fills gaps inside merged groups and uses the first note's pitch. It is opt-in and destructive.
+- Automatic syllable counting is an English heuristic, not a dictionary.
+- Only Equal Split, First Longer, Last Longer, Stress 2-1 and Custom Weights are available. No per-syllable manual table yet.
+- Grid snapping uses note-value divisions of a quarter note. Overlapping source notes are preserved as-is.
+- Speaker tags are limited to GUMI, Teto and Both, including combined forms.
+- Untagged lines are included in every speaker filter by design.
+- A `+` or `-` marker must follow a word on the same line.
+- Full-width and other non-ASCII punctuation is not stripped unless covered by the apostrophe, dash and quote normalization.
+- Settings persistence between runs is not implemented.
