@@ -2,8 +2,8 @@
 
 ## Status
 
-- Current automated suite: **55 assertions passed, 0 failed** under Lua 5.4.6.
-- The suite covers auto-expand, merge, one-to-one mapping, duration modes, minimum length, grid snapping, auto syllable estimation, parser rules, speaker filtering, markers, attributes, phonemes, timing, undo count, selection, cancellation and error paths.
+- Current automated suite: **75 assertions passed, 0 failed** under Lua 5.4.6.
+- The suite covers auto-expand, merge, one-to-one mapping, duration modes, grid steps, minimum length, grid snapping, vowel estimation, dictionary plus phoneme syllabification, syllable text, parser rules, speaker filtering, markers, attributes, phonemes, timing, undo count, selection, cancellation and error paths.
 - In-host status: the script is confirmed to load and run in Synthesizer V Sharp 1.0.3 (a repack of Synthesizer V Studio 1.11.2). The host returns `showCustomDialog` status as boolean `true`, which the script handles. The new auto-expand apply path still needs a manual in-host run.
 
 The automated harness loads the real `Synthloid_AutoSyllableSplit.lua`, stubs the Synthesizer V Lua API and drives `main()` with queued dialog answers. The stub simulates the Studio 1 API surface and omits Studio 2-only methods such as `Note:getPitchAutoMode`, `Note:getMusicalType`, `Note:getLanguageOverride` and `Note:getDetune`. The harness is a temporary development artifact and is not shipped.
@@ -57,6 +57,20 @@ The automated harness loads the real `Synthloid_AutoSyllableSplit.lua`, stubs th
 | T40 | `hello` | 2, Merge extra notes | 1 note spans 0..500, pitch of first source | PASS |
 | T41 | `a b c` | 1, 10 blicks | `3, 3, 4` | PASS |
 | T42 | `beautiful + +` | 5, Merge extra notes | 3 merged notes with group spans 200/200/100 | PASS |
+| T43 | `beautiful payline love` | 1, Dictionary + phoneme rules | 6 notes; dictionary and phoneme counts agree | PASS |
+| T44 | `business` | 1, Dictionary + phoneme rules | 2 notes; dictionary wins and the preview reports phoneme 3 | PASS |
+| T45 | `florping` | 1, Dictionary + phoneme rules | 2 notes from phoneme rules; preview reports the source | PASS |
+| T46 | `amazing story` | 1, Dictionary + phoneme rules | 5 notes from common dictionary words | PASS |
+| T47 | `a b c` | 1, 1500 blicks, Grid Steps, grid 1/8 | `500, 500, 500` | PASS |
+| T48 | `a b c` | 1, 1600 blicks, Grid Steps, grid 1/8 | `500, 500, 600`; source end preserved | PASS |
+| T49 | `a b c` | 1, 1000 blicks, Grid Steps, grid 1/8 | Grid-step error; project unchanged | PASS |
+| T50 | `a b c` | 1, Grid Steps, grid None | Grid-required error; project unchanged | PASS |
+| T51 | `beautiful + +` | 1, Syllable text | `beau`, `ti`, `ful` | PASS |
+| T52 | `beautiful + +` | 1, Syllable text | Preview shows `beau | ti | ful` | PASS |
+| T53 | `amazing + +` | 1, Syllable text | `a`, `maz`, `ing` after count adjustment | PASS |
+| T54 | `beautiful payline love` | 1, Dictionary + phoneme rules + Syllable text | `beau`, `ti`, `ful`, `pay`, `line`, `love` | PASS |
+| T55 | `beautiful -` | 1, Syllable text | Continuation marker stays `-` | PASS |
+| T56 | `hmm +` | 1, Syllable text | Unreliable split keeps `+`; preview reports it | PASS |
 
 ## Cases from the specification
 
@@ -90,10 +104,19 @@ Run these in the host after the automated suite.
 - [ ] Custom Weights with `1, 2, 1` produces the expected pattern.
 - [ ] Invalid custom weights are rejected.
 - [ ] Minimum length redistributes shorter segments.
-- [ ] Grid snap moves interior boundaries to the chosen grid.
+- [ ] Grid Steps produces whole grid steps and preserves the source end.
+- [ ] Grid Steps rejects a source note with too few grid steps.
+- [ ] Grid Steps asks for a grid when Grid step / snap is None.
+- [ ] Grid snap moves interior boundaries to the chosen grid in other modes.
 - [ ] An impossible grid snap is rejected with a clear message.
-- [ ] Auto syllables adds `+` markers and lists the estimated words in the preview.
-- [ ] Explicit `+` markers are not modified by auto syllables.
+- [ ] Vowel estimate adds `+` markers and lists the estimated words in the preview.
+- [ ] Dictionary + phoneme rules uses the dictionary for known words and reports agreement or disagreement.
+- [ ] Dictionary + phoneme rules falls back to phoneme rules for an unknown word.
+- [ ] Explicit `+` markers are not modified by any syllable source.
+- [ ] Syllable text turns `beautiful + +` into `beau`, `ti`, `ful`.
+- [ ] Syllable text shows the chunks in the preview.
+- [ ] Syllable text keeps `-` continuation markers.
+- [ ] An unreliable text split keeps `+` markers and is reported in the preview.
 - [ ] Fewer lyrics with Refuse changes nothing.
 - [ ] Fewer lyrics with Merge produces merged notes.
 - [ ] Clipboard lyrics prefill the text area.
@@ -114,8 +137,9 @@ Run these in the host after the automated suite.
 
 - At least one source note must be selected. The script does not invent a melody or a timeline position from an empty selection.
 - Merge mode fills gaps inside merged groups and uses the first note's pitch. It is opt-in and destructive.
-- Automatic syllable counting is an English heuristic, not a dictionary.
-- Only Equal Split, First Longer, Last Longer, Stress 2-1 and Custom Weights are available. No per-syllable manual table yet.
+- The syllable dictionary covers about 3,000 common words. Unknown words use phoneme rules, which can still be wrong. Explicit `+` markers always win.
+- Syllable text uses dictionary hyphenation where available and spelling rules elsewhere. The preview shows every chunk, and unreliable splits keep `+` markers.
+- Grid Steps counts grid steps from the source note onset. Off-grid notes keep their offset.
 - Grid snapping uses note-value divisions of a quarter note. Overlapping source notes are preserved as-is.
 - Speaker tags are limited to GUMI, Teto and Both, including combined forms.
 - Untagged lines are included in every speaker filter by design.

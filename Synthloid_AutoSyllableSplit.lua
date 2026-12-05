@@ -8,19 +8,25 @@ local DEBUG_LOG = false
 local LOG_BASENAME = "Synthloid.log"
 local LOG_FILE = nil
 
-local function logCandidates()
-  local candidates = {}
-
+local function getScriptDirectory()
+  local directory = nil
   pcall(function()
     local source = debug.getinfo(1, "S").source or ""
     if source:sub(1, 1) == "@" then
       source = source:sub(2)
     end
-    local directory = source:match("^(.*)[/\\][^/\\]+$")
-    if directory ~= nil and directory ~= "" then
-      candidates[#candidates + 1] = directory .. "\\" .. LOG_BASENAME
-    end
+    directory = source:match("^(.*)[/\\][^/\\]+$")
   end)
+  return directory
+end
+
+local function logCandidates()
+  local candidates = {}
+
+  local directory = getScriptDirectory()
+  if directory ~= nil and directory ~= "" then
+    candidates[#candidates + 1] = directory .. "\\" .. LOG_BASENAME
+  end
 
   local home = os.getenv("USERPROFILE") or os.getenv("HOME")
   if home ~= nil then
@@ -105,6 +111,7 @@ local DURATION_MODES = {
   "last_longer",
   "stress",
   "custom",
+  "grid",
 }
 
 local DURATION_LABELS = {
@@ -113,6 +120,7 @@ local DURATION_LABELS = {
   "Last Longer",
   "Stress 2-1",
   "Custom Weights",
+  "Grid Steps",
 }
 
 local MIN_LENGTH_LABELS = {
@@ -149,13 +157,119 @@ local GRID_DIVISORS = {
 
 local AUTO_SYLLABLE_LABELS = {
   "Off",
-  "Add missing + (English estimate)",
+  "Vowel estimate",
+  "Dictionary + phoneme rules",
+}
+
+local LYRIC_TEXT_MODES = {
+  "markers",
+  "syllables",
+}
+
+local LYRIC_TEXT_LABELS = {
+  "Markers (+)",
+  "Syllable text",
 }
 
 local FEWER_LYRICS_LABELS = {
   "Refuse",
   "Merge extra notes",
 }
+
+local SYLLABLE_DICTIONARY_FILE = "Synthloid_English.dict"
+
+local SYLLABLE_CORE_DATA = [==[
+1:love sky through thought night light world girl boy heart dream time life home song voice sound rain sun moon star road dance fire cold warm smile tears eyes hands face place fall call run walk talk sing play stay wait change break chase breathe sleep wake hope fear pain joy blue red black white gold young old free true false wrong right
+2:little people story music singing dancing father mother brother sister river ocean morning today never always maybe only over under after before because around away again alone alive believe receive create hello goodbye sunshine moonlight heartbeat payline careful hopeful lonely silence distance answer question machine police guitar
+3:beautiful wonderful colorful powerful together another important amazing computer remember forever tomorrow family history melody harmony symphony destiny memory victory energy animal universe whatever whenever however
+4:incredible
+]==]
+
+local SYLLABLE_DATA = nil
+
+local function parseSyllableData(data, counts, hyphens)
+  local added = 0
+  for line in data:gmatch("[^\n]+") do
+    local countText, words = line:match("^(%d+):(.*)$")
+    if countText ~= nil then
+      local count = tonumber(countText)
+      if count ~= nil and count > 0 then
+        for word in words:gmatch("%S+") do
+          counts[word] = count
+          added = added + 1
+        end
+      end
+    else
+      local hyphenData = line:match("^H:(.*)$")
+      if hyphenData ~= nil then
+        for token in hyphenData:gmatch("%S+") do
+          local key = token:gsub("-", "")
+          if key ~= "" then
+            hyphens[key] = token
+            added = added + 1
+          end
+        end
+      end
+    end
+  end
+  return added
+end
+
+local function syllableDictionaryCandidates()
+  local candidates = {}
+
+  local directory = getScriptDirectory()
+  if directory ~= nil and directory ~= "" then
+    candidates[#candidates + 1] = directory .. "\\" .. SYLLABLE_DICTIONARY_FILE
+  end
+
+  local home = os.getenv("USERPROFILE") or os.getenv("HOME")
+  if home ~= nil then
+    local base = home .. "\\Documents\\Dreamtonics\\Synthesizer V Studio\\scripts\\"
+    candidates[#candidates + 1] = base .. SYLLABLE_DICTIONARY_FILE
+    candidates[#candidates + 1] = base .. "Utilities\\" .. SYLLABLE_DICTIONARY_FILE
+    candidates[#candidates + 1] = home .. "\\OneDrive\\Documents\\Dreamtonics\\Synthesizer V Studio\\scripts\\" .. SYLLABLE_DICTIONARY_FILE
+  end
+
+  local appdata = os.getenv("APPDATA")
+  if appdata ~= nil then
+    candidates[#candidates + 1] = appdata .. "\\" .. SYLLABLE_DICTIONARY_FILE
+  end
+
+  return candidates
+end
+
+local function getSyllableData()
+  if SYLLABLE_DATA ~= nil then
+    return SYLLABLE_DATA
+  end
+
+  local data = {
+    counts = {},
+    hyphens = {},
+  }
+  parseSyllableData(SYLLABLE_CORE_DATA, data.counts, data.hyphens)
+
+  for _, path in ipairs(syllableDictionaryCandidates()) do
+    local ok, file = pcall(io.open, path, "r")
+    if ok and file ~= nil then
+      local okRead, content = pcall(function()
+        return file:read("*a")
+      end)
+      pcall(function()
+        file:close()
+      end)
+      if okRead and type(content) == "string" and #content > 0 then
+        local added = parseSyllableData(content, data.counts, data.hyphens)
+        log("loaded syllable dictionary: " .. path .. " (" .. added .. " entries)")
+        break
+      end
+    end
+  end
+
+  SYLLABLE_DATA = data
+  return data
+end
 
 local function trim(text)
   return (text:gsub("^%s+", ""):gsub("%s+$", ""))
@@ -360,8 +474,178 @@ local function estimateEnglishSyllables(word)
   return groups
 end
 
-local function applyAutoSyllables(words, enabled)
-  if not enabled then
+local VOWEL_DIGRAPHS = {
+  "ai", "ay", "ea", "ee", "ei", "ey", "ie", "oa", "oe", "oi",
+  "oy", "oo", "ou", "ow", "ue", "ui", "au", "aw", "eu", "ew", "eo",
+}
+
+local VOWEL_TRIGRAPHS = {
+  "eau", "ieu", "iou",
+}
+
+local function isVowelLetter(char)
+  return char == "a" or char == "e" or char == "i" or char == "o" or char == "u"
+end
+
+local function countPhonemeVowelGroups(text)
+  local count = 0
+  local index = 1
+
+  while index <= #text do
+    local matched = false
+
+    local three = text:sub(index, index + 2)
+    for _, pattern in ipairs(VOWEL_TRIGRAPHS) do
+      if three == pattern then
+        count = count + 1
+        index = index + 3
+        matched = true
+        break
+      end
+    end
+
+    if not matched then
+      local two = text:sub(index, index + 1)
+      for _, pattern in ipairs(VOWEL_DIGRAPHS) do
+        if two == pattern then
+          count = count + 1
+          index = index + 2
+          matched = true
+          break
+        end
+      end
+    end
+
+    if not matched then
+      local char = text:sub(index, index)
+      local vowel = isVowelLetter(char)
+      if char == "y" then
+        local previous = text:sub(index - 1, index - 1)
+        local nextChar = text:sub(index + 1, index + 1)
+        if index == #text then
+          vowel = true
+        elseif previous ~= "" and nextChar ~= ""
+          and not isVowelLetter(previous) and not isVowelLetter(nextChar) then
+          vowel = true
+        end
+      end
+      if vowel then
+        count = count + 1
+      end
+      index = index + 1
+    end
+  end
+
+  return count
+end
+
+local function estimateEnglishSyllablesByPhonemes(word)
+  local stem = word:lower():gsub("[^a-z']", "")
+  if #stem == 0 then
+    return 0
+  end
+
+  local extra = 0
+
+  if stem:match("ies$") and #stem > 3 then
+    stem = stem:sub(1, -4) .. "y"
+  end
+
+  if stem:match("[^aeiouy]les$") then
+    extra = extra + 1
+    stem = stem:sub(1, -4)
+  end
+
+  if stem:match("thing$") and #stem > 5 then
+    extra = extra + 1
+    stem = stem:sub(1, -6)
+  end
+
+  if stem:match("tion$") or stem:match("sion$") or stem:match("cian$") then
+    extra = extra + 1
+    stem = stem:sub(1, -5)
+  elseif stem:match("tious$") or stem:match("cious$") then
+    extra = extra + 1
+    stem = stem:sub(1, -6)
+  end
+
+  if stem:match("[^aeiouy]le$") and #stem > 3 then
+    extra = extra + 1
+    stem = stem:sub(1, -3)
+  elseif stem:sub(-1) == "e" and #stem > 2 then
+    stem = stem:sub(1, -2)
+  end
+
+  if stem:match("ed$") and #stem > 2 then
+    local before = stem:sub(-3, -3)
+    if before == "t" or before == "d" then
+      extra = extra + 1
+    end
+    stem = stem:sub(1, -3)
+  end
+
+  if stem:match("es$") and #stem > 2 then
+    local before = stem:sub(-3, -3)
+    if before == "s" or before == "x" or before == "z"
+      or before == "c" or before == "g"
+      or stem:match("ches$") or stem:match("shes$") then
+      extra = extra + 1
+    end
+    stem = stem:sub(1, -3)
+  end
+
+  for _, suffix in ipairs({ "ing", "ness", "ment", "ful", "less", "able", "ible" }) do
+    if stem:match(suffix .. "$") and #stem > #suffix + 1 then
+      extra = extra + 1
+      stem = stem:sub(1, -(#suffix + 1))
+      break
+    end
+  end
+
+  if stem:sub(1, 2) == "kn" then
+    stem = "n" .. stem:sub(3)
+  end
+  if stem:sub(1, 2) == "wr" then
+    stem = "r" .. stem:sub(3)
+  end
+  if stem:match("mb$") then
+    stem = stem:sub(1, -2)
+  end
+  stem = stem:gsub("gh", "")
+
+  local count = extra + countPhonemeVowelGroups(stem)
+  if count < 1 then
+    count = 1
+  end
+  return count
+end
+
+local function estimateSyllablesWithDictionary(word)
+  local normalized = word:lower():gsub("[^a-z']", "")
+  if #normalized == 0 then
+    return 0, "none", nil, nil
+  end
+
+  local data = getSyllableData()
+  local dictionaryCount = data.counts[normalized]
+  local phonemeCount = estimateEnglishSyllablesByPhonemes(normalized)
+
+  if dictionaryCount ~= nil and dictionaryCount > 0 then
+    if phonemeCount == dictionaryCount then
+      return dictionaryCount, "dictionary + phonemes", dictionaryCount, phonemeCount
+    end
+    return dictionaryCount, "dictionary", dictionaryCount, phonemeCount
+  end
+
+  if phonemeCount > 0 then
+    return phonemeCount, "phoneme rules", nil, phonemeCount
+  end
+
+  return estimateEnglishSyllables(normalized), "vowel estimate", nil, nil
+end
+
+local function applyAutoSyllables(words, mode)
+  if mode ~= "estimate" and mode ~= "hybrid" then
     return words, {}
   end
 
@@ -370,20 +654,279 @@ local function applyAutoSyllables(words, enabled)
     if #word.segments == 1
       and word.word:match("^%a[%a']*$") ~= nil
       and #word.word >= 2 then
-      local syllables = estimateEnglishSyllables(word.word)
-      if syllables > 1 then
-        for _ = 2, syllables do
+      local count = 0
+      local source = "vowel estimate"
+      local dictionaryCount = nil
+      local phonemeCount = nil
+
+      if mode == "hybrid" then
+        count, source, dictionaryCount, phonemeCount = estimateSyllablesWithDictionary(word.word)
+      else
+        count = estimateEnglishSyllables(word.word)
+      end
+
+      local mismatch = dictionaryCount ~= nil
+        and phonemeCount ~= nil
+        and dictionaryCount ~= phonemeCount
+
+      if count > 1 then
+        for _ = 2, count do
           word.segments[#word.segments + 1] = "+"
         end
+      end
+
+      if count > 1 or mismatch then
         applied[#applied + 1] = {
           word = word.word,
-          count = syllables,
+          count = count,
+          source = source,
+          dictionary = dictionaryCount,
+          phoneme = phonemeCount,
+          mismatch = mismatch,
         }
       end
     end
   end
 
   return words, applied
+end
+
+local LEGAL_ONSETS = {}
+for _, onset in ipairs({
+  "b", "c", "d", "f", "g", "h", "j", "k", "l", "m", "n", "p", "q", "r", "s", "t", "v", "w", "x", "y", "z",
+  "bl", "br", "ch", "cl", "cr", "dr", "fl", "fr", "gl", "gr", "ph", "pl", "pr", "qu",
+  "sc", "sh", "sk", "sl", "sm", "sn", "sp", "st", "sw", "th", "tr", "tw", "wh", "wr",
+  "sch", "scr", "shr", "sph", "spl", "spr", "squ", "str", "thr",
+}) do
+  LEGAL_ONSETS[onset] = true
+end
+
+local function findVowelGroups(word)
+  local groups = {}
+  local index = 1
+
+  while index <= #word do
+    local matched = false
+
+    local three = word:sub(index, index + 2)
+    for _, pattern in ipairs(VOWEL_TRIGRAPHS) do
+      if three == pattern then
+        groups[#groups + 1] = { startPos = index, endPos = index + 2 }
+        index = index + 3
+        matched = true
+        break
+      end
+    end
+
+    if not matched then
+      local two = word:sub(index, index + 1)
+      for _, pattern in ipairs(VOWEL_DIGRAPHS) do
+        if two == pattern then
+          groups[#groups + 1] = { startPos = index, endPos = index + 1 }
+          index = index + 2
+          matched = true
+          break
+        end
+      end
+    end
+
+    if not matched then
+      local char = word:sub(index, index)
+      local vowel = isVowelLetter(char)
+      if char == "y" then
+        local previous = word:sub(index - 1, index - 1)
+        local nextChar = word:sub(index + 1, index + 1)
+        if index == #word then
+          vowel = true
+        elseif previous ~= "" and nextChar ~= ""
+          and not isVowelLetter(previous) and not isVowelLetter(nextChar) then
+          vowel = true
+        end
+      end
+      if vowel then
+        groups[#groups + 1] = { startPos = index, endPos = index }
+      end
+      index = index + 1
+    end
+  end
+
+  return groups
+end
+
+local function splitChunkOnce(chunk)
+  local groups = findVowelGroups(chunk)
+  if #groups < 2 then
+    return nil
+  end
+
+  local first = groups[1]
+  local second = groups[2]
+  local clusterStart = first.endPos + 1
+  local clusterEnd = second.startPos - 1
+  local cluster = chunk:sub(clusterStart, clusterEnd)
+
+  local splitAt = nil
+  if #cluster == 0 then
+    splitAt = second.startPos
+  else
+    local bestLength = nil
+    for length = #cluster, 1, -1 do
+      local candidate = cluster:sub(#cluster - length + 1)
+      if LEGAL_ONSETS[candidate] then
+        bestLength = length
+        break
+      end
+    end
+
+    if bestLength == nil then
+      splitAt = clusterStart + 1
+    else
+      splitAt = clusterStart + (#cluster - bestLength)
+    end
+
+    if second.startPos == #chunk
+      and chunk:sub(second.startPos, second.startPos) == "y"
+      and #cluster == 1 then
+      splitAt = clusterStart + 1
+    end
+  end
+
+  if splitAt == nil or splitAt <= 1 or splitAt > #chunk then
+    return nil
+  end
+
+  local left = chunk:sub(1, splitAt - 1)
+  local right = chunk:sub(splitAt)
+  if left == "" or right == "" then
+    return nil
+  end
+
+  return { left, right }
+end
+
+local function adjustSyllableChunks(chunks, target)
+  if target < 1 then
+    return nil
+  end
+
+  local result = {}
+  for index, chunk in ipairs(chunks) do
+    result[index] = chunk
+  end
+
+  while #result > target do
+    local bestIndex = 1
+    local bestLength = math.huge
+    for index = 1, #result - 1 do
+      local length = #result[index] + #result[index + 1]
+      if length < bestLength then
+        bestLength = length
+        bestIndex = index
+      end
+    end
+    result[bestIndex] = result[bestIndex] .. result[bestIndex + 1]
+    table.remove(result, bestIndex + 1)
+  end
+
+  while #result < target do
+    local bestIndex = nil
+    local bestGroups = 1
+    for index, chunk in ipairs(result) do
+      local groups = #findVowelGroups(chunk)
+      if groups > bestGroups then
+        bestGroups = groups
+        bestIndex = index
+      end
+    end
+    if bestIndex == nil then
+      return nil
+    end
+
+    local split = splitChunkOnce(result[bestIndex])
+    if split == nil then
+      return nil
+    end
+
+    result[bestIndex] = split[1]
+    table.insert(result, bestIndex + 1, split[2])
+  end
+
+  return result
+end
+
+local function splitWordIntoSyllables(word, count)
+  local normalized = word:lower():gsub("[^a-z']", "")
+  if count <= 1 or #normalized == 0 then
+    return nil
+  end
+
+  local data = getSyllableData()
+  local hyphenated = data.hyphens[normalized]
+
+  if hyphenated ~= nil then
+    local chunks = {}
+    for chunk in hyphenated:gmatch("[^-]+") do
+      chunks[#chunks + 1] = chunk
+    end
+    if #chunks == count then
+      return chunks
+    end
+    local adjusted = adjustSyllableChunks(chunks, count)
+    if adjusted ~= nil then
+      return adjusted
+    end
+  end
+
+  if count == 2 and normalized:match("ing$") and #normalized > 4 then
+    return { normalized:sub(1, -4), "ing" }
+  end
+
+  return adjustSyllableChunks({ normalized }, count)
+end
+
+local function applySyllableText(words, mode)
+  if mode ~= "syllables" then
+    return {}, {}
+  end
+
+  local splits = {}
+  local failures = {}
+
+  for _, word in ipairs(words) do
+    local plusCount = 0
+    for _, segment in ipairs(word.segments) do
+      if segment == "+" then
+        plusCount = plusCount + 1
+      end
+    end
+
+    local needed = 1 + plusCount
+    if needed > 1 then
+      local chunks = splitWordIntoSyllables(word.word, needed)
+      if chunks ~= nil and #chunks == needed then
+        local chunkIndex = 1
+        for index, segment in ipairs(word.segments) do
+          if segment == "+" then
+            chunkIndex = chunkIndex + 1
+            word.segments[index] = chunks[chunkIndex]
+          elseif segment ~= "-" then
+            word.segments[index] = chunks[1]
+          end
+        end
+        splits[#splits + 1] = {
+          word = word.word,
+          chunks = chunks,
+        }
+      else
+        failures[#failures + 1] = {
+          word = word.word,
+          count = needed,
+        }
+      end
+    end
+  end
+
+  return splits, failures
 end
 
 local function getLyricsFromClipboard()
@@ -663,6 +1206,48 @@ local function allocateDurations(duration, weights, minBlicks, gridBlicks)
   return base, nil
 end
 
+local function allocateGridDurations(duration, weights, gridBlicks, minBlicks)
+  local count = #weights
+
+  if gridBlicks == nil or gridBlicks <= 0 then
+    return nil, "Grid Steps requires a grid value in Grid step / snap."
+  end
+
+  if count == 1 then
+    return { duration }, nil
+  end
+
+  local availableSteps = math.floor(duration / gridBlicks)
+  if availableSteps < count then
+    return nil, string.format(
+      "The source note has %d grid step(s) but needs %d notes. " ..
+      "Use a finer grid or fewer syllables.",
+      availableSteps,
+      count
+    )
+  end
+
+  local minSteps = 1
+  if minBlicks ~= nil and minBlicks > 0 then
+    minSteps = math.max(1, math.ceil(minBlicks / gridBlicks))
+  end
+
+  local stepCounts, errorMessage = allocateDurations(availableSteps, weights, minSteps, 0)
+  if stepCounts == nil then
+    return nil, errorMessage
+  end
+
+  local durations = {}
+  local allocated = 0
+  for index = 1, count do
+    durations[index] = stepCounts[index] * gridBlicks
+    allocated = allocated + durations[index]
+  end
+  durations[count] = durations[count] + (duration - allocated)
+
+  return durations, nil
+end
+
 local function flattenLyricSegments(words)
   local sequence = {}
   for _, word in ipairs(words) do
@@ -747,7 +1332,7 @@ local function addWordSplits(plan, words)
   end
 end
 
-local function buildSplitPlan(notes, words, settings, autoApplied)
+local function buildSplitPlan(notes, words, settings, autoApplied, textSplits, textFailures)
   local sequence = flattenLyricSegments(words)
   local requiredCount = #sequence
   local sourceCount = #notes
@@ -760,6 +1345,8 @@ local function buildSplitPlan(notes, words, settings, autoApplied)
     sourceSplits = {},
     mergedGroups = {},
     autoSyllables = autoApplied or {},
+    textSplits = textSplits or {},
+    textFailures = textFailures or {},
     resultCount = 0,
     wordCount = #words,
     segmentCount = requiredCount,
@@ -851,12 +1438,23 @@ local function buildSplitPlan(notes, words, settings, autoApplied)
       return nil, weightError
     end
 
-    local segmentDurations, durationError = allocateDurations(
-      duration,
-      weights,
-      settings.minBlicks or 0,
-      settings.gridBlicks or 0
-    )
+    local segmentDurations = nil
+    local durationError = nil
+    if settings.durationMode == "grid" then
+      segmentDurations, durationError = allocateGridDurations(
+        duration,
+        weights,
+        settings.gridBlicks or 0,
+        settings.minBlicks or 0
+      )
+    else
+      segmentDurations, durationError = allocateDurations(
+        duration,
+        weights,
+        settings.minBlicks or 0,
+        settings.gridBlicks or 0
+      )
+    end
     if segmentDurations == nil then
       return nil, string.format("Source note %d: %s", index, durationError)
     end
@@ -1152,22 +1750,74 @@ local function buildPreview(plan)
     lines[#lines + 1] = ""
     lines[#lines + 1] = "Duration mode: " .. (plan.settings.durationLabel or "Equal Split")
     lines[#lines + 1] = "Minimum length: " .. (plan.settings.minLabel or "None")
-    lines[#lines + 1] = "Grid snap: " .. (plan.settings.gridLabel or "None")
-    lines[#lines + 1] = "Auto syllables: " .. (plan.settings.autoSyllables and "On" or "Off")
+    lines[#lines + 1] = "Grid step / snap: " .. (plan.settings.gridLabel or "None")
+    lines[#lines + 1] = "Syllable source: " .. (plan.settings.syllableLabel or "Off")
+    lines[#lines + 1] = "Lyric text: " .. (plan.settings.lyricTextLabel or "Markers (+)")
     lines[#lines + 1] = "Fewer lyrics: " ..
       (plan.settings.fewerMode == "merge" and "Merge extra notes" or "Refuse")
   end
 
+  if #plan.textSplits > 0 then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "Syllable text:"
+    local limit = math.min(#plan.textSplits, 20)
+    for index = 1, limit do
+      local item = plan.textSplits[index]
+      lines[#lines + 1] = "- " .. item.word .. ": " .. table.concat(item.chunks, " | ")
+    end
+    if #plan.textSplits > limit then
+      lines[#lines + 1] = "- ... and " .. (#plan.textSplits - limit) .. " more"
+    end
+  end
+
+  if #plan.textFailures > 0 then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "Kept + markers (no reliable text split):"
+    local limit = math.min(#plan.textFailures, 20)
+    for index = 1, limit do
+      local item = plan.textFailures[index]
+      lines[#lines + 1] = "- " .. item.word .. " (" .. item.count .. " notes)"
+    end
+    if #plan.textFailures > limit then
+      lines[#lines + 1] = "- ... and " .. (#plan.textFailures - limit) .. " more"
+    end
+  end
+
   if #plan.autoSyllables > 0 then
     lines[#lines + 1] = ""
-    lines[#lines + 1] = "Auto syllable estimate:"
+    lines[#lines + 1] = "Auto syllables:"
+    local mismatchCount = 0
+    for _, item in ipairs(plan.autoSyllables) do
+      if item.mismatch then
+        mismatchCount = mismatchCount + 1
+      end
+    end
     local limit = math.min(#plan.autoSyllables, 20)
     for index = 1, limit do
       local item = plan.autoSyllables[index]
-      lines[#lines + 1] = "- " .. item.word .. ": " .. item.count .. " notes"
+      local detail = ""
+      if item.source == "dictionary + phonemes" then
+        detail = " (dictionary + phonemes)"
+      elseif item.source == "dictionary" then
+        if item.mismatch then
+          detail = " (dictionary; phoneme says " .. tostring(item.phoneme) .. ")"
+        else
+          detail = " (dictionary)"
+        end
+      elseif item.source == "phoneme rules" then
+        detail = " (phoneme rules)"
+      elseif item.source == "vowel estimate" then
+        detail = " (vowel estimate)"
+      end
+      lines[#lines + 1] = "- " .. item.word .. ": " .. item.count .. " notes" .. detail
     end
     if #plan.autoSyllables > limit then
       lines[#lines + 1] = "- ... and " .. (#plan.autoSyllables - limit) .. " more"
+    end
+    if mismatchCount > 0 then
+      lines[#lines + 1] = ""
+      lines[#lines + 1] = "Dictionary and phoneme counts disagree for " .. mismatchCount ..
+        " word(s); the dictionary count wins."
     end
   end
 
@@ -1344,15 +1994,22 @@ local function run()
       {
         name = "grid",
         type = "ComboBox",
-        label = "Grid snap (interior boundaries)",
+        label = "Grid step / snap",
         choices = GRID_LABELS,
         default = 0,
       },
       {
         name = "auto_syllables",
         type = "ComboBox",
-        label = "Auto syllables (English estimate)",
+        label = "Syllable source (English)",
         choices = AUTO_SYLLABLE_LABELS,
+        default = 0,
+      },
+      {
+        name = "lyric_text",
+        type = "ComboBox",
+        label = "Lyric text",
+        choices = LYRIC_TEXT_LABELS,
         default = 0,
       },
       {
@@ -1390,6 +2047,7 @@ local function run()
   local minIndex = comboIndex(answers.min_length, #MIN_LENGTH_LABELS, 0)
   local gridIndex = comboIndex(answers.grid, #GRID_LABELS, 0)
   local autoIndex = comboIndex(answers.auto_syllables, #AUTO_SYLLABLE_LABELS, 0)
+  local lyricIndex = comboIndex(answers.lyric_text, #LYRIC_TEXT_LABELS, 0)
   local fewerIndex = comboIndex(answers.fewer, #FEWER_LYRICS_LABELS, 0)
 
   local durationMode = DURATION_MODES[durationIndex + 1] or "equal"
@@ -1404,6 +2062,13 @@ local function run()
     end
   end
 
+  local syllableMode = "off"
+  if autoIndex == 1 then
+    syllableMode = "estimate"
+  elseif autoIndex == 2 then
+    syllableMode = "hybrid"
+  end
+
   local settings = {
     durationMode = durationMode,
     durationLabel = DURATION_LABELS[durationIndex + 1] or "Equal Split",
@@ -1412,14 +2077,24 @@ local function run()
     minLabel = MIN_LENGTH_LABELS[minIndex + 1] or "None",
     gridBlicks = blicksFromDivisor(GRID_DIVISORS[gridIndex + 1] or 0),
     gridLabel = GRID_LABELS[gridIndex + 1] or "None",
-    autoSyllables = autoIndex == 1,
+    autoSyllables = autoIndex > 0,
+    syllableMode = syllableMode,
+    syllableLabel = AUTO_SYLLABLE_LABELS[autoIndex + 1] or "Off",
+    lyricTextMode = LYRIC_TEXT_MODES[lyricIndex + 1] or "markers",
+    lyricTextLabel = LYRIC_TEXT_LABELS[lyricIndex + 1] or "Markers (+)",
     fewerMode = fewerIndex == 1 and "merge" or "refuse",
   }
   log("settings: duration=" .. settings.durationMode ..
     ", min=" .. settings.minLabel ..
     ", grid=" .. settings.gridLabel ..
-    ", auto=" .. tostring(settings.autoSyllables) ..
+    ", syllables=" .. settings.syllableMode ..
+    ", lyricText=" .. settings.lyricTextMode ..
     ", fewer=" .. settings.fewerMode)
+
+  if settings.durationMode == "grid" and settings.gridBlicks <= 0 then
+    SV:showMessageBox(TITLE, "Grid Steps requires a grid value in 'Grid step / snap'.")
+    return
+  end
 
   local words, parseError = parseLyrics(lyrics, speakerFilter)
   if words == nil then
@@ -1430,12 +2105,20 @@ local function run()
   log("parsed words: " .. #words)
 
   local autoApplied = {}
-  words, autoApplied = applyAutoSyllables(words, settings.autoSyllables)
+  words, autoApplied = applyAutoSyllables(words, settings.syllableMode)
   if #autoApplied > 0 then
-    log("auto syllable words: " .. #autoApplied)
+    log("auto syllable words: " .. #autoApplied .. ", mode: " .. settings.syllableMode)
   end
 
-  local plan, planError = buildSplitPlan(notes, words, settings, autoApplied)
+  local textSplits, textFailures = applySyllableText(words, settings.lyricTextMode)
+  if #textSplits > 0 then
+    log("syllable text splits: " .. #textSplits)
+  end
+  if #textFailures > 0 then
+    log("syllable text failures: " .. #textFailures)
+  end
+
+  local plan, planError = buildSplitPlan(notes, words, settings, autoApplied, textSplits, textFailures)
   if plan == nil then
     log("plan error: " .. tostring(planError))
     SV:showMessageBox(TITLE, planError)
@@ -1472,7 +2155,7 @@ function getClientInfo()
     name = TITLE,
     category = "Synthloid",
     author = "Synthloid contributors",
-    versionNumber = 2,
+    versionNumber = 4,
     minEditorVersion = 0,
   }
 end
