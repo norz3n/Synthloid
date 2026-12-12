@@ -87,24 +87,6 @@ end
 
 log("script file loaded")
 
-local SPEAKER_KEYS = {
-  "all",
-  "gumi_both",
-  "teto_both",
-  "gumi",
-  "teto",
-  "both",
-}
-
-local SPEAKER_LABELS = {
-  "All lines",
-  "GUMI + Both",
-  "Teto + Both",
-  "GUMI only",
-  "Teto only",
-  "Both only",
-}
-
 local DURATION_MODES = {
   "equal",
   "first_longer",
@@ -174,6 +156,18 @@ local LYRIC_TEXT_LABELS = {
 local FEWER_LYRICS_LABELS = {
   "Refuse",
   "Merge extra notes",
+}
+
+local SETTINGS_BASENAME = "Synthloid_Settings.txt"
+
+local DEFAULT_SETTINGS = {
+  duration_mode = 0,
+  custom_weights = "1, 1, 2",
+  min_length = 0,
+  grid = 0,
+  auto_syllables = 0,
+  lyric_text = 0,
+  fewer = 0,
 }
 
 local SYLLABLE_DICTIONARY_FILE = "Synthloid_English.dict"
@@ -271,6 +265,97 @@ local function getSyllableData()
   return data
 end
 
+local function settingsCandidates()
+  if type(_G.SYNTHLOID_SETTINGS_PATH) == "string" and _G.SYNTHLOID_SETTINGS_PATH ~= "" then
+    return { _G.SYNTHLOID_SETTINGS_PATH }
+  end
+
+  local candidates = {}
+
+  local directory = getScriptDirectory()
+  if directory ~= nil and directory ~= "" then
+    candidates[#candidates + 1] = directory .. "\\" .. SETTINGS_BASENAME
+  end
+
+  local home = os.getenv("USERPROFILE") or os.getenv("HOME")
+  if home ~= nil then
+    local base = home .. "\\Documents\\Dreamtonics\\Synthesizer V Studio\\scripts\\"
+    candidates[#candidates + 1] = base .. SETTINGS_BASENAME
+    candidates[#candidates + 1] = base .. "Utilities\\" .. SETTINGS_BASENAME
+    candidates[#candidates + 1] = home .. "\\OneDrive\\Documents\\Dreamtonics\\Synthesizer V Studio\\scripts\\" .. SETTINGS_BASENAME
+  end
+
+  local appdata = os.getenv("APPDATA")
+  if appdata ~= nil then
+    candidates[#candidates + 1] = appdata .. "\\" .. SETTINGS_BASENAME
+  end
+
+  return candidates
+end
+
+local function loadSettings()
+  local settings = {}
+  for key, value in pairs(DEFAULT_SETTINGS) do
+    settings[key] = value
+  end
+
+  for _, path in ipairs(settingsCandidates()) do
+    local ok, file = pcall(io.open, path, "r")
+    if ok and file ~= nil then
+      local okRead, content = pcall(function()
+        return file:read("*a")
+      end)
+      pcall(function()
+        file:close()
+      end)
+      if okRead and type(content) == "string" then
+        for line in content:gmatch("[^\n]+") do
+          local key, value = line:match("^([%w_]+)=(.*)$")
+          if key ~= nil and settings[key] ~= nil then
+            if key == "custom_weights" then
+              settings[key] = value
+            else
+              local number = tonumber(value)
+              if number ~= nil then
+                settings[key] = number
+              end
+            end
+          end
+        end
+        log("loaded settings: " .. path)
+        break
+      end
+    end
+  end
+
+  return settings
+end
+
+local function saveSettings(settings)
+  for _, path in ipairs(settingsCandidates()) do
+    local ok, file = pcall(io.open, path, "w")
+    if ok and file ~= nil then
+      local okWrite = pcall(function()
+        file:write("duration_mode=" .. tostring(settings.duration_mode) .. "\n")
+        file:write("custom_weights=" .. tostring(settings.custom_weights) .. "\n")
+        file:write("min_length=" .. tostring(settings.min_length) .. "\n")
+        file:write("grid=" .. tostring(settings.grid) .. "\n")
+        file:write("auto_syllables=" .. tostring(settings.auto_syllables) .. "\n")
+        file:write("lyric_text=" .. tostring(settings.lyric_text) .. "\n")
+        file:write("fewer=" .. tostring(settings.fewer) .. "\n")
+      end)
+      pcall(function()
+        file:close()
+      end)
+      if okWrite then
+        log("saved settings: " .. path)
+        return true
+      end
+    end
+  end
+  return false
+end
+
 local function trim(text)
   return (text:gsub("^%s+", ""):gsub("%s+$", ""))
 end
@@ -309,93 +394,29 @@ local function normalizeLyricsToken(token)
   return normalized
 end
 
-local function classifySpeaker(text)
-  local lower = text:lower()
-  if lower:find("both", 1, true) ~= nil then
-    return "BOTH"
-  end
-  local hasGumi = lower:find("gumi", 1, true) ~= nil
-  local hasTeto = lower:find("teto", 1, true) ~= nil
-  if hasGumi and hasTeto then
-    return "BOTH"
-  end
-  if hasTeto then
-    return "TETO"
-  end
-  if hasGumi then
-    return "GUMI"
-  end
-  return nil
+local function stripTags(rawLine)
+  return rawLine:gsub("%[([^%]]*)%]", " ")
 end
 
-local function extractSpeaker(rawLine)
-  local speaker = nil
-  local cleaned = rawLine:gsub("%[([^%]]*)%]", function(inner)
-    local found = classifySpeaker(trim(inner))
-    if found ~= nil then
-      speaker = found
-    end
-    return " "
-  end)
-  return cleaned, speaker
-end
-
-local function speakerAllowed(speaker, filter)
-  if speaker == nil then
-    return true
-  end
-  if filter == "all" then
-    return true
-  end
-  if filter == "gumi_both" then
-    return speaker == "GUMI" or speaker == "BOTH"
-  end
-  if filter == "teto_both" then
-    return speaker == "TETO" or speaker == "BOTH"
-  end
-  if filter == "gumi" then
-    return speaker == "GUMI"
-  end
-  if filter == "teto" then
-    return speaker == "TETO"
-  end
-  if filter == "both" then
-    return speaker == "BOTH"
-  end
-  return true
-end
-
-local function filterSpeakerLines(lines, filter)
-  local kept = {}
-  for _, line in ipairs(lines) do
-    if speakerAllowed(line.speaker, filter) then
-      kept[#kept + 1] = line
-    end
-  end
-  return kept
-end
-
-local function parseLyrics(text, speakerFilter)
+local function parseLyrics(text)
   text = text:gsub("^\239\187\191", "")
   text = text:gsub("\194\160", " ")
 
   local lines = {}
   for number, rawLine in ipairs(splitLines(text)) do
-    local cleaned, speaker = extractSpeaker(rawLine)
+    local cleaned = stripTags(rawLine)
     local trimmed = trim(cleaned)
     if trimmed:sub(1, 1) ~= "#" and trimmed:sub(1, 2) ~= "//" then
       lines[#lines + 1] = {
         text = cleaned,
-        speaker = speaker,
         number = number,
       }
     end
   end
 
-  local kept = filterSpeakerLines(lines, speakerFilter)
   local words = {}
 
-  for _, line in ipairs(kept) do
+  for _, line in ipairs(lines) do
     local lastWord = nil
     for token in line.text:gmatch("%S+") do
       if token:match("^%++$") then
@@ -424,7 +445,6 @@ local function parseLyrics(text, speakerFilter)
             word = word,
             segments = { word },
             line = line.number,
-            speaker = line.speaker,
           }
           words[#words + 1] = entry
           lastWord = entry
@@ -434,7 +454,7 @@ local function parseLyrics(text, speakerFilter)
   end
 
   if #words == 0 then
-    return nil, "No lyric words were found. Check the pasted lyrics and the speaker filter."
+    return nil, "No lyric words were found. Check the pasted lyrics and bracket tags."
   end
 
   return words
@@ -1890,20 +1910,6 @@ local function dialogAccepted(result)
   return valueAccepted(result.status)
 end
 
-local function resolveSpeakerFilter(answer)
-  if type(answer) == "number" then
-    return SPEAKER_KEYS[answer + 1] or "all"
-  end
-  if type(answer) == "string" then
-    for index, label in ipairs(SPEAKER_LABELS) do
-      if label == answer then
-        return SPEAKER_KEYS[index]
-      end
-    end
-  end
-  return "all"
-end
-
 local function comboIndex(answer, count, fallback)
   local index = tonumber(answer)
   if index == nil then
@@ -1952,6 +1958,16 @@ local function run()
     #notes
   )
 
+  local savedSettings = loadSettings()
+  local savedDuration = comboIndex(savedSettings.duration_mode, #DURATION_LABELS, 0)
+  local savedWeights = type(savedSettings.custom_weights) == "string"
+    and savedSettings.custom_weights or DEFAULT_SETTINGS.custom_weights
+  local savedMin = comboIndex(savedSettings.min_length, #MIN_LENGTH_LABELS, 0)
+  local savedGrid = comboIndex(savedSettings.grid, #GRID_LABELS, 0)
+  local savedAuto = comboIndex(savedSettings.auto_syllables, #AUTO_SYLLABLE_LABELS, 0)
+  local savedLyric = comboIndex(savedSettings.lyric_text, #LYRIC_TEXT_LABELS, 0)
+  local savedFewer = comboIndex(savedSettings.fewer, #FEWER_LYRICS_LABELS, 0)
+
   local form = {
     title = TITLE,
     message = message,
@@ -1965,59 +1981,52 @@ local function run()
         default = clipboard,
       },
       {
-        name = "speaker",
-        type = "ComboBox",
-        label = "Speaker filter",
-        choices = SPEAKER_LABELS,
-        default = 0,
-      },
-      {
         name = "duration_mode",
         type = "ComboBox",
         label = "Duration mode",
         choices = DURATION_LABELS,
-        default = 0,
+        default = savedDuration,
       },
       {
         name = "custom_weights",
         type = "TextBox",
         label = "Custom weights (custom mode only)",
-        default = "1, 1, 2",
+        default = savedWeights,
       },
       {
         name = "min_length",
         type = "ComboBox",
         label = "Minimum note length",
         choices = MIN_LENGTH_LABELS,
-        default = 0,
+        default = savedMin,
       },
       {
         name = "grid",
         type = "ComboBox",
         label = "Grid step / snap",
         choices = GRID_LABELS,
-        default = 0,
+        default = savedGrid,
       },
       {
         name = "auto_syllables",
         type = "ComboBox",
         label = "Syllable source (English)",
         choices = AUTO_SYLLABLE_LABELS,
-        default = 0,
+        default = savedAuto,
       },
       {
         name = "lyric_text",
         type = "ComboBox",
         label = "Lyric text",
         choices = LYRIC_TEXT_LABELS,
-        default = 0,
+        default = savedLyric,
       },
       {
         name = "fewer",
         type = "ComboBox",
         label = "If lyrics need fewer notes",
         choices = FEWER_LYRICS_LABELS,
-        default = 0,
+        default = savedFewer,
       },
     },
   }
@@ -2039,9 +2048,6 @@ local function run()
     SV:showMessageBox(TITLE, "No lyrics were provided. Paste or type the lyrics and try again.")
     return
   end
-
-  local speakerFilter = resolveSpeakerFilter(answers.speaker)
-  log("speaker answer type: " .. type(answers.speaker) .. ", value: " .. tostring(answers.speaker) .. ", filter: " .. speakerFilter)
 
   local durationIndex = comboIndex(answers.duration_mode, #DURATION_LABELS, 0)
   local minIndex = comboIndex(answers.min_length, #MIN_LENGTH_LABELS, 0)
@@ -2096,7 +2102,17 @@ local function run()
     return
   end
 
-  local words, parseError = parseLyrics(lyrics, speakerFilter)
+  saveSettings({
+    duration_mode = durationIndex,
+    custom_weights = answers.custom_weights or DEFAULT_SETTINGS.custom_weights,
+    min_length = minIndex,
+    grid = gridIndex,
+    auto_syllables = autoIndex,
+    lyric_text = lyricIndex,
+    fewer = fewerIndex,
+  })
+
+  local words, parseError = parseLyrics(lyrics)
   if words == nil then
     log("parse error: " .. tostring(parseError))
     SV:showMessageBox(TITLE, parseError)
@@ -2155,7 +2171,7 @@ function getClientInfo()
     name = TITLE,
     category = "Synthloid",
     author = "Synthloid contributors",
-    versionNumber = 4,
+    versionNumber = 5,
     minEditorVersion = 0,
   }
 end

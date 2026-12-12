@@ -2,8 +2,8 @@
 
 ## Status
 
-- Current automated suite: **75 assertions passed, 0 failed** under Lua 5.4.6.
-- The suite covers auto-expand, merge, one-to-one mapping, duration modes, grid steps, minimum length, grid snapping, vowel estimation, dictionary plus phoneme syllabification, syllable text, parser rules, speaker filtering, markers, attributes, phonemes, timing, undo count, selection, cancellation and error paths.
+- Current automated suite: **89 assertions passed, 0 failed** under Lua 5.4.6.
+- The suite covers auto-expand, merge, one-to-one mapping, duration modes, grid steps, minimum length, grid snapping, vowel estimation, dictionary plus phoneme syllabification, syllable text, saved settings, parser rules, tag stripping, markers, attributes, phonemes, timing, undo count, selection, cancellation and error paths.
 - In-host status: the script is confirmed to load and run in Synthesizer V Sharp 1.0.3 (a repack of Synthesizer V Studio 1.11.2). The host returns `showCustomDialog` status as boolean `true`, which the script handles. The new auto-expand apply path still needs a manual in-host run.
 
 The automated harness loads the real `Synthloid_AutoSyllableSplit.lua`, stubs the Synthesizer V Lua API and drives `main()` with queued dialog answers. The stub simulates the Studio 1 API surface and omits Studio 2-only methods such as `Note:getPitchAutoMode`, `Note:getMusicalType`, `Note:getLanguageOverride` and `Note:getDetune`. The harness is a temporary development artifact and is not shipped.
@@ -18,8 +18,7 @@ The automated harness loads the real `Synthloid_AutoSyllableSplit.lua`, stubs th
 | T4 | `don't stop believing + +` | 3 | 5 notes | PASS |
 | T5 | `twenty-one` | 2 | 2 notes: `twenty`, `one` | PASS |
 | T5b | `twenty-one` | 1 | Auto-expand to 2 notes | PASS |
-| T6 | GUMI/Teto lines | 4, filter GUMI + Both | 6 notes; Teto excluded | PASS |
-| T6b | Both + untagged + Teto | 3, filter GUMI + Both | `One`, `two`, `three`; Teto excluded | PASS |
+| T6 | `[Verse] One two` / `[Chorus] three` | 1 | 3 notes; tags stripped, all lines processed | PASS |
 | T7 | `beautiful + +` | 2 | Auto-expand to 3 notes, allocated 2/1 | PASS |
 | T8 | `beautiful + +` | 1, 2 blicks | Too-short error; project unchanged | PASS |
 | T9 | `I'm feeling lucky` | 3 | `I'm` preserved | PASS |
@@ -53,7 +52,7 @@ The automated harness loads the real `Synthloid_AutoSyllableSplit.lua`, stubs th
 | T36 | `a b c` | 1, 1000 blicks, grid 1/8 | Grid conflict error; project unchanged | PASS |
 | T37 | `beautiful payline love` | 1, auto syllables | 6 notes: `beautiful, +, +, payline, +, love` | PASS |
 | T38 | `beautiful + + love` | 1, auto syllables | 4 notes; explicit markers unchanged | PASS |
-| T39 | Flexible tags and comment line | 1, GUMI + Both | `One`, `two`, `four`; Teto and comment excluded | PASS |
+| T39 | Combined tags and comment line | 1 | `One`, `two`, `three`, `four`; tags stripped, comment ignored | PASS |
 | T40 | `hello` | 2, Merge extra notes | 1 note spans 0..500, pitch of first source | PASS |
 | T41 | `a b c` | 1, 10 blicks | `3, 3, 4` | PASS |
 | T42 | `beautiful + +` | 5, Merge extra notes | 3 merged notes with group spans 200/200/100 | PASS |
@@ -71,6 +70,8 @@ The automated harness loads the real `Synthloid_AutoSyllableSplit.lua`, stubs th
 | T54 | `beautiful payline love` | 1, Dictionary + phoneme rules + Syllable text | `beau`, `ti`, `ful`, `pay`, `line`, `love` | PASS |
 | T55 | `beautiful -` | 1, Syllable text | Continuation marker stays `-` | PASS |
 | T56 | `hmm +` | 1, Syllable text | Unreliable split keeps `+`; preview reports it | PASS |
+| T57 | Successful apply with non-default dialog values | 1 | All eight values are written to the settings file | PASS |
+| T58 | Second run after T57 | 1 | Dialog defaults match the saved values | PASS |
 
 ## Cases from the specification
 
@@ -81,7 +82,7 @@ The automated harness loads the real `Synthloid_AutoSyllableSplit.lua`, stubs th
 | Test 3: `That payline + payline + let it roll` | T3, T23 |
 | Test 4: `don't stop believing + +` | T4 |
 | Test 5: `twenty-one` | T5, T5b |
-| Test 6: GUMI/Teto filter | T6, T6b, T39 |
+| Test 6: tag stripping | T6, T39 |
 | Test 7: word/note count mismatch | Replaced by auto-expand and merge: T7, T23, T24, T25, T40 |
 | Test 8: insufficient source duration | T8 |
 | Test 9: apostrophe preservation | T1, T9 |
@@ -117,11 +118,14 @@ Run these in the host after the automated suite.
 - [ ] Syllable text shows the chunks in the preview.
 - [ ] Syllable text keeps `-` continuation markers.
 - [ ] An unreliable text split keeps `+` markers and is reported in the preview.
+- [ ] A successful apply saves the dialog values.
+- [ ] The next run opens with the saved values.
+- [ ] Deleting `Synthloid_Settings.txt` restores the built-in defaults.
 - [ ] Fewer lyrics with Refuse changes nothing.
 - [ ] Fewer lyrics with Merge produces merged notes.
 - [ ] Clipboard lyrics prefill the text area.
 - [ ] Manual lyrics work when the clipboard is empty.
-- [ ] `[GUMI]`, `[Teto]`, `[Both]`, `[GUMI & Teto]` and `[Chorus: GUMI]` filter correctly.
+- [ ] Bracket tags such as `[Verse]`, `[Chorus]` and `[Bridge]` are stripped, and all lines are processed.
 - [ ] `# comment` lines are ignored.
 - [ ] `I'm` is preserved.
 - [ ] A note with a non-default pitch keeps its pitch and applicable attributes.
@@ -141,8 +145,8 @@ Run these in the host after the automated suite.
 - Syllable text uses dictionary hyphenation where available and spelling rules elsewhere. The preview shows every chunk, and unreliable splits keep `+` markers.
 - Grid Steps counts grid steps from the source note onset. Off-grid notes keep their offset.
 - Grid snapping uses note-value divisions of a quarter note. Overlapping source notes are preserved as-is.
-- Speaker tags are limited to GUMI, Teto and Both, including combined forms.
-- Untagged lines are included in every speaker filter by design.
+- Saved settings are global for the user, not per project. Delete `Synthloid_Settings.txt` to reset them.
+- All bracket tags are stripped. There is no tag-based filtering; the script uses the selected notes in the current NoteGroup.
 - A `+` or `-` marker must follow a word on the same line.
 - Full-width and other non-ASCII punctuation is not stripped unless covered by the apostrophe, dash and quote normalization.
 - Settings persistence between runs is not implemented.

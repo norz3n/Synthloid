@@ -1,6 +1,6 @@
 # Synthloid
 
-Version 4 is one Lua script for Synthesizer V Studio 1 Pro. It splits a melody note or a selected phrase into the notes your lyrics need, using the native `+` and `-` syntax. One source note can become a full phrase; several source notes keep their pitch contour and are expanded proportionally.
+Version 5 is one Lua script for Synthesizer V Studio 1 Pro. It splits a melody note or a selected phrase into the notes your lyrics need, using the native `+` and `-` syntax. One source note can become a full phrase; several source notes keep their pitch contour and are expanded proportionally.
 
 ## Requirements
 
@@ -49,7 +49,6 @@ The source note is split across all required lyric notes. If you select six note
 | Option | Values | Default |
 | --- | --- | --- |
 | Lyrics | Clipboard prefill or manual text | Clipboard |
-| Speaker filter | All lines, GUMI + Both, Teto + Both, GUMI only, Teto only, Both only | All lines |
 | Duration mode | Equal Split, First Longer, Last Longer, Stress 2-1, Custom Weights, Grid Steps | Equal Split |
 | Custom weights | Positive numbers such as `1, 1, 2` | `1, 1, 2` |
 | Minimum note length | None, 1/32, 1/16, 1/8, 1/4 note | None |
@@ -57,6 +56,8 @@ The source note is split across all required lyric notes. If you select six note
 | Syllable source | Off, Vowel estimate, Dictionary + phoneme rules | Off |
 | Lyric text | Markers (+), Syllable text | Markers (+) |
 | If lyrics need fewer notes | Refuse, Merge extra notes | Refuse |
+
+After a successful Apply, Synthloid writes the dialog values to `Synthloid_Settings.txt` next to the script. The next run opens with those values. Delete the file to return to the defaults above. The file is optional; if it is missing or unreadable, the defaults are used.
 
 ## Note mapping
 
@@ -129,12 +130,12 @@ don't
 twenty one
 I'm feeling lucky
 The house gets paid before you win
-[GUMI] That payline + payline + let it roll
-[Teto] Cute little + bells collect + the toll
-[GUMI & Teto] Shared line
-[Chorus: GUMI] One more time
+[Verse] That payline + payline + let it roll
+[Chorus] Cute little + bells collect + the toll
+[Bridge] Shared line
+[Verse 2] One more time
 # a comment line
-[Chorus]
+[Outro]
 ```
 
 | Syntax | Behavior |
@@ -146,28 +147,12 @@ The house gets paid before you win
 | Apostrophes | Preserved inside words: `don't`, `I'm`, `you're`. Curly apostrophes are normalized to `'`. |
 | Hyphens | Split a word into lexical words: `twenty-one` becomes `twenty` and `one`. |
 | Punctuation | Removed at word edges. It never creates notes. |
-| `[GUMI]`, `[Teto]`, `[Both]` | Speaker tags. Case-insensitive. |
-| `[GUMI & Teto]`, `[GUMI + Teto]`, `[GUMI/Teto]` | Recognized as Both. |
-| `[Chorus: GUMI]`, `[Verse: Teto]` | The speaker inside the tag is recognized. |
-| Other `[tags]` | Ignored as section headings and never treated as lyrics. |
+| Any `[tag]` | Removed from the lyrics. Tags are never treated as notes. |
 | `#` or `//` at line start | Comment line, ignored. |
 | Blank lines, CRLF, LF | Accepted. |
 | Unicode BOM and non-breaking spaces | Accepted. |
 
-Markers must follow a word on the same line. A line starting with `+` or `-` is reported as invalid syntax.
-
-## Speaker filtering
-
-Speaker tags apply to the whole line. Lines without a speaker tag are included in every mode.
-
-| Mode | Lines processed |
-| --- | --- |
-| All lines | Every line. |
-| GUMI + Both | GUMI, Both and untagged lines. |
-| Teto + Both | Teto, Both and untagged lines. |
-| GUMI only | GUMI and untagged lines. |
-| Teto only | Teto and untagged lines. |
-| Both only | Both and untagged lines. |
+Markers must follow a word on the same line. A line starting with `+` or `-` is reported as invalid syntax. Bracket tags such as `[Verse]`, `[Chorus]` and `[Bridge]` are stripped, not filtered. The script works on the selected notes in the current NoteGroup.
 
 ## Preview
 
@@ -207,15 +192,14 @@ The preview is built from the parsed lyrics and the current selection. It shows 
 - Syllable text uses hyphenation data for part of the dictionary; other words use a spelling heuristic. The preview shows every chunk, and unreliable splits keep their `+` markers.
 - Grid Steps counts grid steps from the source note onset, so an off-grid source note keeps its offset.
 - Grid snap uses quarter-note divisions. Overlapping source notes are preserved as they are.
-- Speaker tags cover GUMI, Teto and Both, including combined forms.
-- Untagged lines are included in every speaker filter.
+- All bracket tags are stripped. There is no tag-based filtering; the script uses the selected notes in the current NoteGroup.
 - A marker must follow a word on the same line.
 - Full-width and other non-ASCII punctuation is not stripped unless covered by the apostrophe, dash and quote normalization.
-- Settings do not persist between runs.
+- Saved settings are global for the user, not per project. Delete `Synthloid_Settings.txt` to reset them.
 
 ## Development
 
-The script is one Lua file for the Synthesizer V Studio loader. It uses no `require`, network calls or external processes. The optional `Synthloid_English.dict` file is read from the scripts folder, with fallbacks to Documents, Utilities and APPDATA. Debug logging is off by default; set `DEBUG_LOG` to `true` to write `Synthloid.log` in the scripts folder.
+The script is one Lua file for the Synthesizer V Studio loader. It uses no `require`, network calls or external processes. The optional `Synthloid_English.dict` file is read from the scripts folder, with fallbacks to Documents, Utilities and APPDATA. `Synthloid_Settings.txt` is written after a successful apply in the same locations. Debug logging is off by default; set `DEBUG_LOG` to `true` to write `Synthloid.log` in the scripts folder.
 
 `TESTING.md` covers the automated harness and the in-host checklist.
 
